@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Registros · Oracle Free Cloud</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#14213d;--mute:#5b6678;--line:#d5dbe3;--acc:#0a7c78;--acc-ink:#fff;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#10151d;--card:#18202b;--ink:#e8edf4;--mute:#9aa6b8;--line:#2a3544;--acc:#3cc4bd;--acc-ink:#07201f;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.6rem;margin:0 0 4px}
+h2{font-size:1.05rem;margin:0 0 12px}
+p.sub{margin:0 0 20px;color:var(--mute)}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px}
+label{display:block;font-size:.85rem;color:var(--mute);margin-bottom:4px}
+input,textarea{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+button{padding:9px 14px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;cursor:pointer}
+button.p{background:var(--acc);color:var(--acc-ink);border-color:var(--acc);font-weight:600}
+button.d{color:var(--bad)}
+.status{font-size:.9rem;min-height:1.4em;margin-top:10px}
+.status.ok{color:var(--acc)}.status.err{color:var(--bad)}
+.wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:500}
+td.act{white-space:nowrap}
+.empty{color:var(--mute);padding:16px 0}
+</style>
+</head>
+<body>
+<main>
+  <h1>Registros</h1>
+  <p class="sub">Base de datos en Oracle Autonomous Database (Always Free), conectada por REST (ORDS).</p>
+
+  <section>
+    <h2>Conexión</h2>
+    <label for="url">URL del endpoint de la tabla</label>
+    <input id="url" placeholder="https://apex.oracle.com/pls/apex/tu_prefijo/registros/" autocomplete="off">
+    <div class="row">
+      <button class="p" id="conectar">Guardar y conectar</button>
+    </div>
+    <div class="status" id="estado-conexion"></div>
+  </section>
+
+  <section>
+    <h2 id="titulo-form">Nuevo registro</h2>
+    <div class="grid">
+      <div><label for="nombre">Nombre *</label><input id="nombre" maxlength="100"></div>
+      <div><label for="correo">Correo</label><input id="correo" type="email" maxlength="150"></div>
+      <div><label for="telefono">Teléfono</label><input id="telefono" maxlength="30"></div>
+    </div>
+    <div style="margin-top:12px"><label for="notas">Notas</label><textarea id="notas" rows="2" maxlength="500"></textarea></div>
+    <div class="row">
+      <button class="p" id="guardar">Guardar registro</button>
+      <button id="cancelar" hidden>Cancelar edición</button>
+    </div>
+    <div class="status" id="estado-form"></div>
+  </section>
+
+  <section>
+    <h2>Registros guardados</h2>
+    <div class="row" style="margin:0 0 12px">
+      <input id="buscar" placeholder="Buscar por nombre" style="max-width:280px">
+      <button id="refrescar">Actualizar lista</button>
+    </div>
+    <div class="wrap"><table>
+      <thead><tr><th>ID</th><th>Nombre</th><th>Correo</th><th>Teléfono</th><th>Notas</th><th></th></tr></thead>
+      <tbody id="lista"></tbody>
+    </table></div>
+    <div class="empty" id="vacio" hidden>Aún no hay registros. Completa el formulario y guarda el primero.</div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let base = "", editId = null, datos = [];
+
+try { base = localStorage.getItem("ords_url") || ""; $("url").value = base; } catch (e) {}
+
+const norm = u => u.trim().replace(/\/+$/, "");
+const msg = (el, t, tipo) => { el.textContent = t; el.className = "status " + (tipo || ""); };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, opts) {
+  const r = await fetch(base + path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (!r.ok) throw new Error("Error " + r.status + " del servidor");
+  return r.status === 204 ? null : r.json().catch(() => null);
+}
+
+async function cargar() {
+  if (!base) return;
+  try {
+    const q = $("buscar").value.trim();
+    const filtro = q ? "/?q=" + encodeURIComponent(JSON.stringify({ nombre: { $instr: q } })) : "/?limit=200";
+    const res = await api(filtro);
+    datos = res.items || [];
+    pintar();
+    msg($("estado-conexion"), "Conectado. " + datos.length + " registro(s) cargado(s).", "ok");
+  } catch (e) {
+    msg($("estado-conexion"), "No se pudo conectar: " + e.message + ". Revisa la URL y los orígenes permitidos (CORS) en Database Actions.", "err");
+  }
+}
+
+function pintar() {
+  $("vacio").hidden = datos.length > 0;
+  $("lista").innerHTML = datos.map(d => `<tr>
+    <td>${esc(d.id)}</td><td>${esc(d.nombre)}</td><td>${esc(d.correo)}</td><td>${esc(d.telefono)}</td><td>${esc(d.notas)}</td>
+    <td class="act"><button data-e="${d.id}">Editar</button> <button class="d" data-b="${d.id}">Eliminar</button></td></tr>`).join("");
+}
+
+function limpiar() {
+  editId = null;
+  ["nombre","correo","telefono","notas"].forEach(k => $(k).value = "");
+  $("titulo-form").textContent = "Nuevo registro";
+  $("guardar").textContent = "Guardar registro";
+  $("cancelar").hidden = true;
+}
+
+$("conectar").onclick = () => {
+  base = norm($("url").value);
+  if (!/^https:\/\//.test(base)) return msg($("estado-conexion"), "Ingresa una URL que empiece con https://", "err");
+  try { localStorage.setItem("ords_url", base); } catch (e) {}
+  cargar();
+};
+
+$("guardar").onclick = async () => {
+  if (!base) return msg($("estado-form"), "Primero conecta la base de datos.", "err");
+  const body = { nombre: $("nombre").value.trim(), correo: $("correo").value.trim(), telefono: $("telefono").value.trim(), notas: $("notas").value.trim() };
+  if (!body.nombre) return msg($("estado-form"), "El nombre es obligatorio.", "err");
+  try {
+    if (editId) await api("/" + editId, { method: "PUT", body: JSON.stringify(body) });
+    else await api("/", { method: "POST", body: JSON.stringify(body) });
+    msg($("estado-form"), editId ? "Registro actualizado." : "Registro guardado.", "ok");
+    limpiar(); cargar();
+  } catch (e) { msg($("estado-form"), "No se pudo guardar: " + e.message, "err"); }
+};
+
+$("cancelar").onclick = limpiar;
+$("refrescar").onclick = cargar;
+$("buscar").oninput = () => { clearTimeout($("buscar")._t); $("buscar")._t = setTimeout(cargar, 350); };
+
+$("lista").onclick = async e => {
+  const ed = e.target.dataset.e, bo = e.target.dataset.b;
+  if (ed) {
+    const d = datos.find(x => String(x.id) === ed); if (!d) return;
+    editId = d.id;
+    $("nombre").value = d.nombre || ""; $("correo").value = d.correo || "";
+    $("telefono").value = d.telefono || ""; $("notas").value = d.notas || "";
+    $("titulo-form").textContent = "Editar registro " + d.id;
+    $("guardar").textContent = "Actualizar registro";
+    $("cancelar").hidden = false;
+    $("nombre").focus();
+  }
+  if (bo && confirm("¿Eliminar el registro " + bo + "? Esta acción no se puede deshacer.")) {
+    try { await api("/" + bo, { method: "DELETE" }); cargar(); }
+    catch (err) { msg($("estado-form"), "No se pudo eliminar: " + err.message, "err"); }
+  }
+};
+
+if (base) cargar();
+</script>
+</body>
+</html>
